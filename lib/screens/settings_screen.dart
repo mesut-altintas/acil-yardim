@@ -13,6 +13,7 @@ import 'package:permission_handler/permission_handler.dart';
 import '../models/emergency_contact.dart';
 import '../services/contact_service.dart';
 import '../services/firestore_service.dart';
+import '../utils/phone.dart';
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
@@ -283,20 +284,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (confirmed != true) return;
 
     final name = nameController.text.trim();
-    String phone = phoneController.text.trim();
+    final phone = normalizePhone(phoneController.text);
 
     if (name.isEmpty || phone.isEmpty) return;
-
-    // Boşluk, parantez, tire temizle
-    phone = phone.replaceAll(RegExp(r'[\s\-\(\)]'), '');
-
-    if (!phone.startsWith('+')) {
-      if (phone.startsWith('0')) {
-        phone = '+9$phone';
-      } else {
-        phone = '+90$phone';
-      }
-    }
 
     final selectedChannels = await showDialog<List<ContactChannel>>(
       context: context,
@@ -414,9 +404,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
       ),
     );
 
-    if (newPhone != null && newPhone.isNotEmpty && newPhone != contact.phone) {
-      await _firestoreService.updateContactFull(contact.copyWith(phone: newPhone));
-    }
+    if (newPhone == null) return; // iptal edildi
+
+    // Elle girilen numara da E.164'e çevrilmeli — aksi halde Twilio,
+    // tel: URI'si ve phoneRegistry araması bozuk numarayla çalışır.
+    final normalized = normalizePhone(newPhone);
+    if (normalized.isEmpty || normalized == contact.phone) return;
+
+    await _firestoreService.updateContactFull(
+      contact.copyWith(phone: normalized),
+    );
   }
 
   // ─────────────────────────────────────────────
