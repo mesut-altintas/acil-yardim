@@ -13,6 +13,7 @@
 
 import 'dart:async';
 import 'dart:io';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
 class BluetoothTriggerService {
@@ -30,6 +31,11 @@ class BluetoothTriggerService {
   // ── Android: basılı tut ──
   static const int _holdMs = 3000;       // tetikleme eşiği
   static const int _releaseTimeoutMs = 2500; // bu kadar sessizlik = bırakıldı
+
+  /// Zaman kaynağı — testlerde sahte saatle değiştirilebilsin diye alan.
+  /// Üretimde her zaman DateTime.now().
+  @visibleForTesting
+  DateTime Function() nowFn = DateTime.now;
 
   // iOS çift basış durumu
   DateTime? _lastUpPress;
@@ -61,9 +67,9 @@ class BluetoothTriggerService {
       _volumeSubscription =
           _volumeChannel.receiveBroadcastStream().listen((event) {
         if (event == 'volume_up') {
-          _onIosVolumeUp();
+          onIosVolumeUp();
         } else if (event == 'volume_down') {
-          _onIosVolumeDown();
+          onIosVolumeDown();
         }
       });
     } else {
@@ -71,9 +77,9 @@ class BluetoothTriggerService {
       _volumeSubscription =
           _volumeChannel.receiveBroadcastStream().listen((event) {
         if (event == 'volume_up') {
-          _onAndroidVolumeUp();
+          onAndroidVolumeUp();
         } else if (event == 'volume_down') {
-          _onAndroidVolumeDown();
+          onAndroidVolumeDown();
         }
       });
     }
@@ -92,9 +98,10 @@ class BluetoothTriggerService {
   }
 
   // ── iOS: ses açma 2x → ACİL ──
-  void _onIosVolumeUp() {
+  @visibleForTesting
+  void onIosVolumeUp() {
     _connectionController.add(true);
-    final now = DateTime.now();
+    final now = nowFn();
     if (_lastUpPress != null &&
         now.difference(_lastUpPress!).inMilliseconds <= _doublePressWindowMs) {
       _lastUpPress = null;
@@ -105,9 +112,10 @@ class BluetoothTriggerService {
   }
 
   // ── iOS: ses kapatma 2x → GÜVENDEYİM ──
-  void _onIosVolumeDown() {
+  @visibleForTesting
+  void onIosVolumeDown() {
     _connectionController.add(true);
-    final now = DateTime.now();
+    final now = nowFn();
     if (_lastDownPress != null &&
         now.difference(_lastDownPress!).inMilliseconds <= _doublePressWindowMs) {
       _lastDownPress = null;
@@ -118,12 +126,13 @@ class BluetoothTriggerService {
   }
 
   // ── Android: ses açma basılı tut → ACİL ──
-  void _onAndroidVolumeUp() {
+  @visibleForTesting
+  void onAndroidVolumeUp() {
     _connectionController.add(true);
     _upReleaseTimer?.cancel();
     _upReleaseTimer = null;
 
-    final now = DateTime.now();
+    final now = nowFn();
     _upHoldStart ??= now;
 
     final held = now.difference(_upHoldStart!).inMilliseconds;
@@ -140,12 +149,13 @@ class BluetoothTriggerService {
   }
 
   // ── Android: ses kapatma basılı tut → GÜVENDEYİM ──
-  void _onAndroidVolumeDown() {
+  @visibleForTesting
+  void onAndroidVolumeDown() {
     _connectionController.add(true);
     _downReleaseTimer?.cancel();
     _downReleaseTimer = null;
 
-    final now = DateTime.now();
+    final now = nowFn();
     _downHoldStart ??= now;
 
     final held = now.difference(_downHoldStart!).inMilliseconds;
@@ -170,6 +180,18 @@ class BluetoothTriggerService {
     _downReleaseTimer?.cancel();
     _downReleaseTimer = null;
     _downHoldStart = null;
+  }
+
+  /// Singleton olduğu için testler arasında durum sızmasın diye.
+  /// Stream controller'lara dokunmaz — dispose() onları kapatır ve
+  /// kapanmış bir controller sonraki testlerde kullanılamaz.
+  @visibleForTesting
+  void resetForTesting() {
+    _resetAndroidUpHold();
+    _resetAndroidDownHold();
+    _lastUpPress = null;
+    _lastDownPress = null;
+    nowFn = DateTime.now;
   }
 
   void dispose() {
