@@ -1,7 +1,6 @@
 // Kişi yönetim servisi
 // Telefon rehberinden kişi seçme ve Firestore'a kaydetme işlemleri
 
-import 'dart:io';
 import 'package:flutter_contacts/flutter_contacts.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import '../models/emergency_contact.dart';
