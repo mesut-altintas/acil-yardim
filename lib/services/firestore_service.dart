@@ -3,6 +3,7 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import '../models/emergency_contact.dart';
+import '../utils/phone.dart';
 import '../models/trigger_log.dart';
 
 class FirestoreService {
@@ -208,7 +209,7 @@ class FirestoreService {
 
   /// Kendi telefon numaramı ve FCM token'ımı global registry'ye yaz
   Future<void> registerPhoneWithFcmToken(String phone, String fcmToken) async {
-    final normalized = _normalizePhone(phone);
+    final normalized = normalizePhone(phone);
     if (normalized.isEmpty) return;
     await _db.collection('phoneRegistry').doc(normalized).set({
       'fcmToken': fcmToken,
@@ -218,18 +219,9 @@ class FirestoreService {
 
   /// Telefon numarası kayıtlı mı kontrol et (kayıt sil)
   Future<void> unregisterPhone(String phone) async {
-    final normalized = _normalizePhone(phone);
+    final normalized = normalizePhone(phone);
     if (normalized.isEmpty) return;
     await _db.collection('phoneRegistry').doc(normalized).delete();
-  }
-
-  String _normalizePhone(String phone) {
-    String p = phone.replaceAll(RegExp(r'[\s\-\(\)]'), '');
-    if (p.isEmpty) return '';
-    if (!p.startsWith('+')) {
-      p = p.startsWith('0') ? '+9$p' : '+90$p';
-    }
-    return p;
   }
 
   // ─────────────────────────────────────────────

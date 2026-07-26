@@ -4,6 +4,7 @@
 import 'package:flutter_contacts/flutter_contacts.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import '../models/emergency_contact.dart';
+import '../utils/phone.dart';
 import 'firestore_service.dart';
 
 class ContactService {
@@ -52,20 +53,11 @@ class ContactService {
       throw Exception('Bu kişinin telefon numarası yok');
     }
 
-    // Numarayı E.164 formatına getir (başına + ekle, boşlukları temizle)
-    String phone = (selectedPhone ?? phoneContact.phones.first.number)
-        .replaceAll(' ', '')
-        .replaceAll('-', '')
-        .replaceAll('(', '')
-        .replaceAll(')', '');
-
-    if (!phone.startsWith('+')) {
-      // Türkiye kodu ekle (0 ile başlıyorsa 0'ı kaldır)
-      if (phone.startsWith('0')) {
-        phone = '+9${phone}'; // 0532... → +90532...
-      } else {
-        phone = '+90$phone';
-      }
+    // Numarayı E.164 formatına getir
+    final phone =
+        normalizePhone(selectedPhone ?? phoneContact.phones.first.number);
+    if (phone.isEmpty) {
+      throw Exception('Bu kişinin telefon numarası okunamadı');
     }
 
     // Acil kişi oluştur
