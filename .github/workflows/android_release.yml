@@ -1,0 +1,85 @@
+name: Android Release (Play Store AAB)
+
+# Elle tetiklenir. Otomatik çalışmaz — her push'ta sürüm üretmenin anlamı yok
+# ve gerekli secret'lar tanımlı değilse boşuna kırmızı build olur.
+on:
+  workflow_dispatch:
+
+# Gerekli GitHub secrets (Settings → Secrets and variables → Actions):
+#   ANDROID_KEYSTORE_BASE64   — keystore dosyasının base64 hali:
+#                               base64 -i acilyardim-release.keystore | pbcopy
+#   ANDROID_KEYSTORE_PASSWORD — key.properties'teki storePassword
+#   ANDROID_KEY_ALIAS         — key.properties'teki keyAlias (acilyardim)
+#   ANDROID_KEY_PASSWORD      — key.properties'teki keyPassword
+
+jobs:
+  build-release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Flutter
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.44.8'
+          channel: 'stable'
+          cache: true
+
+      - name: Flutter pub get
+        run: flutter pub get
+
+      - name: Generate launcher icons
+        run: flutter pub run flutter_launcher_icons
+
+      - name: Restore keystore and key.properties
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "::error::ANDROID_KEYSTORE_BASE64 secret tanımlı değil."
+            exit 1
+          fi
+          echo "$KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/release.keystore"
+          cat > android/key.properties <<PROPS
+          storeFile=$RUNNER_TEMP/release.keystore
+          storePassword=$STORE_PASSWORD
+          keyAlias=$KEY_ALIAS
+          keyPassword=$KEY_PASSWORD
+          PROPS
+
+      - name: Build release AAB
+        run: flutter build appbundle --release
+
+      - name: Verify AAB is signed with the release key
+        run: |
+          SIGNER=$(jarsigner -verify -certs -verbose \
+            build/app/outputs/bundle/release/app-release.aab | grep -m1 "X.509" || true)
+          echo "İmzacı: $SIGNER"
+          if echo "$SIGNER" | grep -q "CN=Android Debug"; then
+            echo "::error::AAB debug key ile imzalanmış — key.properties okunmamış."
+            exit 1
+          fi
+
+      # Sırlar runner'da kalmasın
+      - name: Clean up signing material
+        if: always()
+        run: rm -f android/key.properties "$RUNNER_TEMP/release.keystore"
+
+      - name: Upload AAB artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: acil-yardim-release-aab
+          path: build/app/outputs/bundle/release/app-release.aab
+          retention-days: 14
