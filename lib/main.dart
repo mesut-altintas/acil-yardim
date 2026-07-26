@@ -1,6 +1,7 @@
 // AcilYardım — Uygulama giriş noktası
 // Firebase başlatma, kimlik doğrulama akışı, tema ayarları
 
+import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:firebase_core/firebase_core.dart';
@@ -327,21 +328,13 @@ class _LoginScreenState extends State<_LoginScreen> {
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
               // Logo / İkon
-              Container(
-                width: 120,
-                height: 120,
-                decoration: BoxDecoration(
-                  shape: BoxShape.circle,
-                  color: const Color(0xFFE63946).withOpacity(0.1),
-                  border: Border.all(
-                    color: const Color(0xFFE63946).withOpacity(0.3),
-                    width: 2,
-                  ),
-                ),
-                child: const Icon(
-                  Icons.shield,
-                  size: 60,
-                  color: Color(0xFFE63946),
+              ClipRRect(
+                borderRadius: BorderRadius.circular(26),
+                child: Image.asset(
+                  'assets/icon/app_icon.png',
+                  width: 120,
+                  height: 120,
+                  fit: BoxFit.cover,
                 ),
               ),
 
@@ -448,18 +441,20 @@ class _LoginScreenState extends State<_LoginScreen> {
                     style: OutlinedButton.styleFrom(foregroundColor: Colors.white, side: const BorderSide(color: Colors.white30), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))),
                   ),
                 ),
-                const SizedBox(height: 12),
-                // Apple butonu
-                SizedBox(
-                  width: double.infinity,
-                  height: 56,
-                  child: OutlinedButton.icon(
-                    onPressed: _isLoading ? null : _signInWithApple,
-                    icon: const Icon(Icons.apple),
-                    label: const Text('Apple ile Giriş Yap', style: TextStyle(fontSize: 16)),
-                    style: OutlinedButton.styleFrom(foregroundColor: Colors.white, side: const BorderSide(color: Colors.white30), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))),
+                if (Platform.isIOS) ...[
+                  const SizedBox(height: 12),
+                  // Apple butonu — sadece iOS
+                  SizedBox(
+                    width: double.infinity,
+                    height: 56,
+                    child: OutlinedButton.icon(
+                      onPressed: _isLoading ? null : _signInWithApple,
+                      icon: const Icon(Icons.apple),
+                      label: const Text('Apple ile Giriş Yap', style: TextStyle(fontSize: 16)),
+                      style: OutlinedButton.styleFrom(foregroundColor: Colors.white, side: const BorderSide(color: Colors.white30), shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12))),
+                    ),
                   ),
-                ),
+                ],
                 const SizedBox(height: 12),
                 // Email butonu
                 SizedBox(
