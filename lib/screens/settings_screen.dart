@@ -4,8 +4,10 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:google_sign_in/google_sign_in.dart';
+import 'package:sign_in_with_apple/sign_in_with_apple.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:permission_handler/permission_handler.dart';
 import '../models/emergency_contact.dart';
@@ -34,6 +36,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   bool _isSaving = false;
   bool _abShutterEnabled = false;
+  bool _isDeleting = false;
 
   @override
   void initState() {
@@ -441,6 +444,191 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Future<void> _signOut() async {
     await GoogleSignIn().signOut();
     await FirebaseAuth.instance.signOut();
+    if (mounted) {
+      Navigator.of(context).popUntil((route) => route.isFirst);
+    }
+  }
+
+  Future<void> _deleteAccount() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: const Color(0xFF1A1A2E),
+        title: const Text('Hesabı Sil', style: TextStyle(color: Colors.white)),
+        content: const Text(
+          'Hesabınız ve tüm verileriniz kalıcı olarak silinecek. Bu işlem geri alınamaz.',
+          style: TextStyle(color: Colors.white70),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('İptal', style: TextStyle(color: Colors.white54)),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Sil', style: TextStyle(color: Colors.red)),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null) return;
+
+    // Firebase, hesap silme gibi hassas işlemler için yakın zamanda giriş
+    // yapılmış olmasını ister. Önce kimliği tazele — aksi halde veriler
+    // silindikten sonra user.delete() 'requires-recent-login' ile patlar ve
+    // kullanıcı verisiz ama hesabı duran bir durumda kalır.
+    setState(() => _isDeleting = true);
+    final reauthenticated = await _reauthenticate(user);
+    if (!mounted) return;
+    if (!reauthenticated) {
+      setState(() => _isDeleting = false);
+      return;
+    }
+
+    try {
+      // Firestore verilerini sil
+      final uid = user.uid;
+      final db = FirebaseFirestore.instance;
+
+      // Telefon numarasını phoneRegistry'den sil
+      final settings = await db.collection('users').doc(uid).collection('settings').doc('main').get();
+      final phone = settings.data()?['phone'] as String?;
+      if (phone != null && phone.isNotEmpty) {
+        await db.collection('phoneRegistry').doc(phone).delete();
+      }
+
+      // Alt koleksiyonları sil
+      final collections = ['settings', 'contacts', 'triggerLogs', 'receivedAlerts'];
+      for (final col in collections) {
+        final snap = await db.collection('users').doc(uid).collection(col).get();
+        for (final doc in snap.docs) {
+          await doc.reference.delete();
+        }
+      }
+
+      // Ana kullanıcı dokümanını sil
+      await db.collection('users').doc(uid).delete();
+
+      // Firebase Auth hesabını sil
+      await GoogleSignIn().signOut();
+      await user.delete();
+
+      if (mounted) {
+        setState(() => _isDeleting = false);
+        Navigator.of(context).popUntil((route) => route.isFirst);
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => _isDeleting = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Hata: $e')),
+        );
+      }
+    }
+  }
+
+  /// Hesap silmeden önce kimliği tazeler.
+  /// Kullanıcının giriş sağlayıcısına göre yeniden doğrulama akışını çalıştırır.
+  /// Kullanıcı iptal ederse veya doğrulama başarısız olursa `false` döner.
+  Future<bool> _reauthenticate(User user) async {
+    final providerId =
+        user.providerData.isNotEmpty ? user.providerData.first.providerId : null;
+
+    try {
+      switch (providerId) {
+        case 'google.com':
+          final googleUser = await GoogleSignIn().signIn();
+          if (googleUser == null) return false; // kullanıcı iptal etti
+          final googleAuth = await googleUser.authentication;
+          await user.reauthenticateWithCredential(
+            GoogleAuthProvider.credential(
+              accessToken: googleAuth.accessToken,
+              idToken: googleAuth.idToken,
+            ),
+          );
+          return true;
+
+        case 'apple.com':
+          final appleCredential = await SignInWithApple.getAppleIDCredential(
+            scopes: [AppleIDAuthorizationScopes.email],
+          );
+          await user.reauthenticateWithCredential(
+            OAuthProvider('apple.com').credential(
+              idToken: appleCredential.identityToken,
+              accessToken: appleCredential.authorizationCode,
+            ),
+          );
+          return true;
+
+        case 'password':
+          final password = await _askPassword();
+          if (password == null || password.isEmpty) return false;
+          await user.reauthenticateWithCredential(
+            EmailAuthProvider.credential(
+              email: user.email!,
+              password: password,
+            ),
+          );
+          return true;
+
+        default:
+          // Bilinmeyen sağlayıcı — doğrulamayı atla, hata user.delete()'te yakalanır
+          return true;
+      }
+    } on FirebaseAuthException catch (e) {
+      _showAuthError(
+        e.code == 'wrong-password' || e.code == 'invalid-credential'
+            ? 'Şifre hatalı.'
+            : 'Kimlik doğrulama başarısız: ${e.message ?? e.code}',
+      );
+      return false;
+    } catch (_) {
+      _showAuthError('Kimlik doğrulama tamamlanamadı.');
+      return false;
+    }
+  }
+
+  /// E-posta/şifre ile giriş yapmış kullanıcıdan şifresini ister.
+  Future<String?> _askPassword() {
+    final controller = TextEditingController();
+    return showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: const Color(0xFF1A1A2E),
+        title: const Text('Şifrenizi Girin',
+            style: TextStyle(color: Colors.white)),
+        content: TextField(
+          controller: controller,
+          obscureText: true,
+          autofocus: true,
+          style: const TextStyle(color: Colors.white),
+          decoration: const InputDecoration(
+            hintText: 'Şifre',
+            hintStyle: TextStyle(color: Colors.white38),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('İptal', style: TextStyle(color: Colors.white54)),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, controller.text),
+            child: const Text('Onayla', style: TextStyle(color: Colors.red)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _showAuthError(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(message)),
+    );
   }
 
   @override
@@ -744,6 +932,29 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   ),
                 ),
               ],
+            ),
+          ),
+
+          const SizedBox(height: 12),
+
+          // Hesabı sil butonu
+          SizedBox(
+            width: double.infinity,
+            child: TextButton.icon(
+              onPressed: _isDeleting ? null : _deleteAccount,
+              icon: _isDeleting
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(
+                          strokeWidth: 2, color: Colors.red),
+                    )
+                  : const Icon(Icons.delete_forever,
+                      color: Colors.red, size: 18),
+              label: const Text(
+                'Hesabı Sil',
+                style: TextStyle(color: Colors.red),
+              ),
             ),
           ),
 
