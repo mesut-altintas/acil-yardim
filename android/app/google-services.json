@@ -22,6 +22,14 @@
           }
         },
         {
+          "client_id": "712176340011-hhsiegc0k6g7shdk6be9r8ca1btaeik4.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.MesutAltintas.AcilYardim",
+            "certificate_hash": "024c5f3bccb3282872131219fae1e70b35a57c5a"
+          }
+        },
+        {
           "client_id": "712176340011-qfaeefu4heac7qhnag115drnqfe9vrl9.apps.googleusercontent.com",
           "client_type": 3
         }

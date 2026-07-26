@@ -12,13 +12,20 @@ admin.initializeApp();
 setGlobalOptions({ region: "us-central1", timeoutSeconds: 120, memory: "256MiB" });
 
 // Telefon numarasını E.164 formatına normalize et (+905XXXXXXXXX)
+// DİKKAT: lib/utils/phone.dart:normalizePhone ile birebir aynı davranmalı.
+// Ayrışırlarsa phoneRegistry araması tutmaz ve alarm sessizce ulaşmaz.
 function normalizePhone(phone) {
   if (!phone) return null;
-  let p = phone.replace(/[\s\-\(\)]/g, "");
-  if (!p.startsWith("+")) {
-    p = p.startsWith("0") ? "+9" + p : "+90" + p;
-  }
-  return p;
+
+  const hasPlus = phone.trimStart().startsWith("+");
+  const digits = phone.replace(/[^0-9]/g, "");
+  if (!digits) return null;
+
+  if (hasPlus) return "+" + digits;
+  if (digits.startsWith("00")) return "+" + digits.slice(2);
+  if (digits.startsWith("0")) return "+90" + digits.slice(1);
+  if (digits.startsWith("90") && digits.length === 12) return "+" + digits;
+  return "+90" + digits;
 }
 
 // phoneRegistry'den FCM token bul (normalize ederek)
@@ -132,7 +139,7 @@ exports.triggerEmergency = onCall(async (request) => {
         await twilioClient.messages.create({
           body: fullMessage,
           from: process.env.TWILIO_WHATSAPP,
-          to: `whatsapp:${contact.phone}`,
+          to: `whatsapp:${normalizePhone(contact.phone)}`,
         });
         console.log(`WhatsApp mesajı gönderildi: ${contact.name}`);
       } catch (err) {
@@ -237,7 +244,7 @@ exports.sendSafeMessage = onCall(async (request) => {
           await twilioClient.messages.create({
             body: safeMessage,
             from: process.env.TWILIO_WHATSAPP,
-            to: `whatsapp:${contact.phone}`,
+            to: `whatsapp:${normalizePhone(contact.phone)}`,
           });
           console.log(`Güvendeyim WhatsApp gönderildi: ${contact.name}`);
         } catch (err) {

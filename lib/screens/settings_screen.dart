@@ -4,13 +4,16 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:google_sign_in/google_sign_in.dart';
+import 'package:sign_in_with_apple/sign_in_with_apple.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:permission_handler/permission_handler.dart';
 import '../models/emergency_contact.dart';
 import '../services/contact_service.dart';
 import '../services/firestore_service.dart';
+import '../utils/phone.dart';
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
@@ -34,6 +37,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   bool _isSaving = false;
   bool _abShutterEnabled = false;
+  bool _isDeleting = false;
 
   @override
   void initState() {
@@ -167,9 +171,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
         context: context,
         builder: (ctx) => _PhonePickerDialog(
           contactName: phoneContact.displayName,
-          phones: phoneContact.phones
-              .map((p) => {'number': p.number, 'label': p.label.name})
-              .toList(),
+          phones:
+              phoneContact.phones.map((p) => {'number': p.number, 'label': p.label.name}).toList(),
         ),
       );
       if (selectedPhone == null) return; // İptal
@@ -280,20 +283,9 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (confirmed != true) return;
 
     final name = nameController.text.trim();
-    String phone = phoneController.text.trim();
+    final phone = normalizePhone(phoneController.text);
 
     if (name.isEmpty || phone.isEmpty) return;
-
-    // Boşluk, parantez, tire temizle
-    phone = phone.replaceAll(RegExp(r'[\s\-\(\)]'), '');
-
-    if (!phone.startsWith('+')) {
-      if (phone.startsWith('0')) {
-        phone = '+9$phone';
-      } else {
-        phone = '+90$phone';
-      }
-    }
 
     final selectedChannels = await showDialog<List<ContactChannel>>(
       context: context,
@@ -411,9 +403,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
       ),
     );
 
-    if (newPhone != null && newPhone.isNotEmpty && newPhone != contact.phone) {
-      await _firestoreService.updateContactFull(contact.copyWith(phone: newPhone));
-    }
+    if (newPhone == null) return; // iptal edildi
+
+    // Elle girilen numara da E.164'e çevrilmeli — aksi halde Twilio,
+    // tel: URI'si ve phoneRegistry araması bozuk numarayla çalışır.
+    final normalized = normalizePhone(newPhone);
+    if (normalized.isEmpty || normalized == contact.phone) return;
+
+    await _firestoreService.updateContactFull(
+      contact.copyWith(phone: normalized),
+    );
   }
 
   // ─────────────────────────────────────────────
@@ -441,6 +440,190 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Future<void> _signOut() async {
     await GoogleSignIn().signOut();
     await FirebaseAuth.instance.signOut();
+    if (mounted) {
+      Navigator.of(context).popUntil((route) => route.isFirst);
+    }
+  }
+
+  Future<void> _deleteAccount() async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: const Color(0xFF1A1A2E),
+        title: const Text('Hesabı Sil', style: TextStyle(color: Colors.white)),
+        content: const Text(
+          'Hesabınız ve tüm verileriniz kalıcı olarak silinecek. Bu işlem geri alınamaz.',
+          style: TextStyle(color: Colors.white70),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('İptal', style: TextStyle(color: Colors.white54)),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Sil', style: TextStyle(color: Colors.red)),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true) return;
+
+    final user = FirebaseAuth.instance.currentUser;
+    if (user == null) return;
+
+    // Firebase, hesap silme gibi hassas işlemler için yakın zamanda giriş
+    // yapılmış olmasını ister. Önce kimliği tazele — aksi halde veriler
+    // silindikten sonra user.delete() 'requires-recent-login' ile patlar ve
+    // kullanıcı verisiz ama hesabı duran bir durumda kalır.
+    setState(() => _isDeleting = true);
+    final reauthenticated = await _reauthenticate(user);
+    if (!mounted) return;
+    if (!reauthenticated) {
+      setState(() => _isDeleting = false);
+      return;
+    }
+
+    try {
+      // Firestore verilerini sil
+      final uid = user.uid;
+      final db = FirebaseFirestore.instance;
+
+      // Telefon numarasını phoneRegistry'den sil
+      final settings =
+          await db.collection('users').doc(uid).collection('settings').doc('main').get();
+      final phone = settings.data()?['phone'] as String?;
+      if (phone != null && phone.isNotEmpty) {
+        await db.collection('phoneRegistry').doc(phone).delete();
+      }
+
+      // Alt koleksiyonları sil
+      final collections = ['settings', 'contacts', 'triggerLogs', 'receivedAlerts'];
+      for (final col in collections) {
+        final snap = await db.collection('users').doc(uid).collection(col).get();
+        for (final doc in snap.docs) {
+          await doc.reference.delete();
+        }
+      }
+
+      // Ana kullanıcı dokümanını sil
+      await db.collection('users').doc(uid).delete();
+
+      // Firebase Auth hesabını sil
+      await GoogleSignIn().signOut();
+      await user.delete();
+
+      if (mounted) {
+        setState(() => _isDeleting = false);
+        Navigator.of(context).popUntil((route) => route.isFirst);
+      }
+    } catch (e) {
+      if (mounted) {
+        setState(() => _isDeleting = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Hata: $e')),
+        );
+      }
+    }
+  }
+
+  /// Hesap silmeden önce kimliği tazeler.
+  /// Kullanıcının giriş sağlayıcısına göre yeniden doğrulama akışını çalıştırır.
+  /// Kullanıcı iptal ederse veya doğrulama başarısız olursa `false` döner.
+  Future<bool> _reauthenticate(User user) async {
+    final providerId = user.providerData.isNotEmpty ? user.providerData.first.providerId : null;
+
+    try {
+      switch (providerId) {
+        case 'google.com':
+          final googleUser = await GoogleSignIn().signIn();
+          if (googleUser == null) return false; // kullanıcı iptal etti
+          final googleAuth = await googleUser.authentication;
+          await user.reauthenticateWithCredential(
+            GoogleAuthProvider.credential(
+              accessToken: googleAuth.accessToken,
+              idToken: googleAuth.idToken,
+            ),
+          );
+          return true;
+
+        case 'apple.com':
+          final appleCredential = await SignInWithApple.getAppleIDCredential(
+            scopes: [AppleIDAuthorizationScopes.email],
+          );
+          await user.reauthenticateWithCredential(
+            OAuthProvider('apple.com').credential(
+              idToken: appleCredential.identityToken,
+              accessToken: appleCredential.authorizationCode,
+            ),
+          );
+          return true;
+
+        case 'password':
+          final password = await _askPassword();
+          if (password == null || password.isEmpty) return false;
+          await user.reauthenticateWithCredential(
+            EmailAuthProvider.credential(
+              email: user.email!,
+              password: password,
+            ),
+          );
+          return true;
+
+        default:
+          // Bilinmeyen sağlayıcı — doğrulamayı atla, hata user.delete()'te yakalanır
+          return true;
+      }
+    } on FirebaseAuthException catch (e) {
+      _showAuthError(
+        e.code == 'wrong-password' || e.code == 'invalid-credential'
+            ? 'Şifre hatalı.'
+            : 'Kimlik doğrulama başarısız: ${e.message ?? e.code}',
+      );
+      return false;
+    } catch (_) {
+      _showAuthError('Kimlik doğrulama tamamlanamadı.');
+      return false;
+    }
+  }
+
+  /// E-posta/şifre ile giriş yapmış kullanıcıdan şifresini ister.
+  Future<String?> _askPassword() {
+    final controller = TextEditingController();
+    return showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        backgroundColor: const Color(0xFF1A1A2E),
+        title: const Text('Şifrenizi Girin', style: TextStyle(color: Colors.white)),
+        content: TextField(
+          controller: controller,
+          obscureText: true,
+          autofocus: true,
+          style: const TextStyle(color: Colors.white),
+          decoration: const InputDecoration(
+            hintText: 'Şifre',
+            hintStyle: TextStyle(color: Colors.white38),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx),
+            child: const Text('İptal', style: TextStyle(color: Colors.white54)),
+          ),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, controller.text),
+            child: const Text('Onayla', style: TextStyle(color: Colors.red)),
+          ),
+        ],
+      ),
+    );
+  }
+
+  void _showAuthError(String message) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(message)),
+    );
   }
 
   @override
@@ -523,11 +706,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
           // ── AB Shutter 3 ──
           _SectionHeader(title: 'AB Shutter 3', icon: Icons.bluetooth),
           const SizedBox(height: 8),
-          Container(
-            decoration: BoxDecoration(
-              color: Colors.white10,
-              borderRadius: BorderRadius.circular(12),
-            ),
+          // Material kullanılıyor çünkü ListTile dokunma dalgasını en yakın
+          // Material üzerine çiziyor; araya arka planlı bir Container girerse
+          // efekt görünmez olur (Flutter debug modunda bunu assert ile uyarır).
+          Material(
+            color: Colors.white10,
+            borderRadius: BorderRadius.circular(12),
+            clipBehavior: Clip.antiAlias,
             child: Column(
               children: [
                 SwitchListTile(
@@ -705,12 +890,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
               children: [
                 // Profil fotoğrafı
                 CircleAvatar(
-                  backgroundImage: user?.photoURL != null
-                      ? NetworkImage(user!.photoURL!)
-                      : null,
-                  child: user?.photoURL == null
-                      ? const Icon(Icons.person)
-                      : null,
+                  backgroundImage: user?.photoURL != null ? NetworkImage(user!.photoURL!) : null,
+                  child: user?.photoURL == null ? const Icon(Icons.person) : null,
                 ),
                 const SizedBox(width: 12),
                 // Kullanıcı bilgileri
@@ -747,41 +928,69 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
           ),
 
+          const SizedBox(height: 12),
+
+          // Hesabı sil butonu
+          SizedBox(
+            width: double.infinity,
+            child: TextButton.icon(
+              onPressed: _isDeleting ? null : _deleteAccount,
+              icon: _isDeleting
+                  ? const SizedBox(
+                      width: 18,
+                      height: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2, color: Colors.red),
+                    )
+                  : const Icon(Icons.delete_forever, color: Colors.red, size: 18),
+              label: const Text(
+                'Hesabı Sil',
+                style: TextStyle(color: Colors.red),
+              ),
+            ),
+          ),
+
           const SizedBox(height: 32),
 
           // ── İletişim ──
           const _SectionHeader(title: 'İletişim', icon: Icons.info_outline),
           const SizedBox(height: 8),
-          Container(
-            padding: const EdgeInsets.all(16),
-            decoration: BoxDecoration(
-              color: Colors.white.withOpacity(0.05),
-              borderRadius: BorderRadius.circular(12),
-            ),
-            child: Column(
-              children: [
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: const Icon(Icons.language, color: Colors.white54),
-                  title: const Text('Web Sitesi', style: TextStyle(color: Colors.white, fontSize: 14)),
-                  subtitle: const Text('www.guvendeyim.net.tr', style: TextStyle(color: Color(0xFF2ECC71), fontSize: 13)),
-                  onTap: () async {
-                    final uri = Uri.parse('https://www.guvendeyim.net.tr');
-                    if (await canLaunchUrl(uri)) await launchUrl(uri, mode: LaunchMode.externalApplication);
-                  },
-                ),
-                const Divider(color: Colors.white12, height: 1),
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: const Icon(Icons.email_outlined, color: Colors.white54),
-                  title: const Text('E-posta', style: TextStyle(color: Colors.white, fontSize: 14)),
-                  subtitle: const Text('bilgi@guvendeyim.net.tr', style: TextStyle(color: Color(0xFF2ECC71), fontSize: 13)),
-                  onTap: () async {
-                    final uri = Uri.parse('mailto:bilgi@guvendeyim.net.tr');
-                    if (await canLaunchUrl(uri)) await launchUrl(uri);
-                  },
-                ),
-              ],
+          Material(
+            color: Colors.white.withOpacity(0.05),
+            borderRadius: BorderRadius.circular(12),
+            clipBehavior: Clip.antiAlias,
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                children: [
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.language, color: Colors.white54),
+                    title: const Text('Web Sitesi',
+                        style: TextStyle(color: Colors.white, fontSize: 14)),
+                    subtitle: const Text('www.guvendeyim.net.tr',
+                        style: TextStyle(color: Color(0xFF2ECC71), fontSize: 13)),
+                    onTap: () async {
+                      final uri = Uri.parse('https://www.guvendeyim.net.tr');
+                      if (await canLaunchUrl(uri)) {
+                        await launchUrl(uri, mode: LaunchMode.externalApplication);
+                      }
+                    },
+                  ),
+                  const Divider(color: Colors.white12, height: 1),
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.email_outlined, color: Colors.white54),
+                    title:
+                        const Text('E-posta', style: TextStyle(color: Colors.white, fontSize: 14)),
+                    subtitle: const Text('bilgi@guvendeyim.net.tr',
+                        style: TextStyle(color: Color(0xFF2ECC71), fontSize: 13)),
+                    onTap: () async {
+                      final uri = Uri.parse('mailto:bilgi@guvendeyim.net.tr');
+                      if (await canLaunchUrl(uri)) await launchUrl(uri);
+                    },
+                  ),
+                ],
+              ),
             ),
           ),
 
@@ -942,9 +1151,7 @@ class _ChannelPickerDialogState extends State<_ChannelPickerDialog> {
           child: const Text('İptal'),
         ),
         FilledButton(
-          onPressed: _selected.isEmpty
-              ? null
-              : () => Navigator.pop(context, _selected),
+          onPressed: _selected.isEmpty ? null : () => Navigator.pop(context, _selected),
           child: const Text('Tamam'),
         ),
       ],
@@ -1011,90 +1218,90 @@ class _ContactEditTile extends StatelessWidget {
       child: Opacity(
         opacity: contact.isEnabled ? 1.0 : 0.45,
         child: Row(
-        children: [
-          // Aktif/pasif checkbox
-          SizedBox(
-            width: 24,
-            height: 24,
-            child: Checkbox(
-              value: contact.isEnabled,
-              onChanged: (v) => onToggleEnabled(v ?? true),
-              activeColor: const Color(0xFFE63946),
-              side: const BorderSide(color: Colors.white38),
-              materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          children: [
+            // Aktif/pasif checkbox
+            SizedBox(
+              width: 24,
+              height: 24,
+              child: Checkbox(
+                value: contact.isEnabled,
+                onChanged: (v) => onToggleEnabled(v ?? true),
+                activeColor: const Color(0xFFE63946),
+                side: const BorderSide(color: Colors.white38),
+                materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+              ),
             ),
-          ),
-          const SizedBox(width: 4),
+            const SizedBox(width: 4),
 
-          // Sürükleme tutacağı
-          const Icon(Icons.drag_handle, color: Colors.white30),
-          const SizedBox(width: 8),
+            // Sürükleme tutacağı
+            const Icon(Icons.drag_handle, color: Colors.white30),
+            const SizedBox(width: 8),
 
-          // İsim, telefon ve kanallar
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  contact.name,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(
-                    color: Colors.white,
-                    fontWeight: FontWeight.w500,
+            // İsim, telefon ve kanallar
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    contact.name,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      color: Colors.white,
+                      fontWeight: FontWeight.w500,
+                    ),
                   ),
-                ),
-                const SizedBox(height: 2),
-                Text(
-                  contact.phone,
-                  style: const TextStyle(color: Colors.white54, fontSize: 12),
-                ),
-                const SizedBox(height: 4),
-                // Kanal chipleri
-                Wrap(
-                  spacing: 4,
-                  children: [
-                    if (contact.hasChannel(ContactChannel.notification))
-                      _ChannelChip(label: 'Bildirim', color: Colors.blue),
-                    if (contact.hasChannel(ContactChannel.whatsapp))
-                      _ChannelChip(label: 'WA', color: const Color(0xFF25D366)),
-                    if (contact.hasChannel(ContactChannel.call))
-                      _ChannelChip(label: 'Arama', color: Colors.orange),
-                    if (contact.hasChannel(ContactChannel.sms))
-                      _ChannelChip(label: 'SMS', color: Colors.purple),
-                  ],
-                ),
-              ],
+                  const SizedBox(height: 2),
+                  Text(
+                    contact.phone,
+                    style: const TextStyle(color: Colors.white54, fontSize: 12),
+                  ),
+                  const SizedBox(height: 4),
+                  // Kanal chipleri
+                  Wrap(
+                    spacing: 4,
+                    children: [
+                      if (contact.hasChannel(ContactChannel.notification))
+                        _ChannelChip(label: 'Bildirim', color: Colors.blue),
+                      if (contact.hasChannel(ContactChannel.whatsapp))
+                        _ChannelChip(label: 'WA', color: const Color(0xFF25D366)),
+                      if (contact.hasChannel(ContactChannel.call))
+                        _ChannelChip(label: 'Arama', color: Colors.orange),
+                      if (contact.hasChannel(ContactChannel.sms))
+                        _ChannelChip(label: 'SMS', color: Colors.purple),
+                    ],
+                  ),
+                ],
+              ),
             ),
-          ),
 
-          // Telefon düzenleme butonu
-          IconButton(
-            icon: const Icon(Icons.phone, color: Colors.white38, size: 20),
-            onPressed: onEditPhone,
-            tooltip: 'Numarayı düzenle',
-            constraints: const BoxConstraints(),
-            padding: const EdgeInsets.all(6),
-          ),
+            // Telefon düzenleme butonu
+            IconButton(
+              icon: const Icon(Icons.phone, color: Colors.white38, size: 20),
+              onPressed: onEditPhone,
+              tooltip: 'Numarayı düzenle',
+              constraints: const BoxConstraints(),
+              padding: const EdgeInsets.all(6),
+            ),
 
-          // Kanal düzenleme butonu
-          IconButton(
-            icon: const Icon(Icons.edit, color: Colors.white54, size: 20),
-            onPressed: onEditChannels,
-            tooltip: 'Kanalları düzenle',
-            constraints: const BoxConstraints(),
-            padding: const EdgeInsets.all(6),
-          ),
+            // Kanal düzenleme butonu
+            IconButton(
+              icon: const Icon(Icons.edit, color: Colors.white54, size: 20),
+              onPressed: onEditChannels,
+              tooltip: 'Kanalları düzenle',
+              constraints: const BoxConstraints(),
+              padding: const EdgeInsets.all(6),
+            ),
 
-          // Sil butonu
-          IconButton(
-            icon: const Icon(Icons.delete_outline, color: Colors.red, size: 20),
-            onPressed: onDelete,
-            tooltip: 'Sil',
-            constraints: const BoxConstraints(),
-            padding: const EdgeInsets.all(6),
-          ),
-        ],
+            // Sil butonu
+            IconButton(
+              icon: const Icon(Icons.delete_outline, color: Colors.red, size: 20),
+              onPressed: onDelete,
+              tooltip: 'Sil',
+              constraints: const BoxConstraints(),
+              padding: const EdgeInsets.all(6),
+            ),
+          ],
         ),
       ),
     );

@@ -27,14 +27,14 @@
 			<string>Editor</string>
 			<key>CFBundleURLSchemes</key>
 			<array>
-				<string>com.googleusercontent.apps.712176340011-fl2kisdcpr7skjmk07nskhd3i1kq1dbs</string>
+				<string>com.googleusercontent.apps.712176340011-h11hpmmhs7eo2o2mim37g4gdl21uf56i</string>
 			</array>
 		</dict>
 	</array>
 	<key>CFBundleVersion</key>
 	<string>$(FLUTTER_BUILD_NUMBER)</string>
 	<key>GIDClientID</key>
-	<string>712176340011-fl2kisdcpr7skjmk07nskhd3i1kq1dbs.apps.googleusercontent.com</string>
+	<string>712176340011-h11hpmmhs7eo2o2mim37g4gdl21uf56i.apps.googleusercontent.com</string>
 	<key>ITSAppUsesNonExemptEncryption</key>
 	<false/>
 	<key>LSApplicationQueriesSchemes</key>
