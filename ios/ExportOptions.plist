@@ -3,9 +3,7 @@
 <plist version="1.0">
 <dict>
     <key>method</key>
-    <string>ad-hoc</string>
-    <key>compileBitcode</key>
-    <false/>
+    <string>app-store-connect</string>
     <key>uploadSymbols</key>
     <true/>
 </dict>
