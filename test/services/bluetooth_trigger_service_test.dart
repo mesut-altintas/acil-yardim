@@ -321,4 +321,63 @@ void main() {
       expect(t, ['emergency', 'emergency']);
     });
   });
+
+  group('Basış geri bildirimi', () {
+    /// [body]'yi sahte saat altında çalıştırır ve geri bildirim sinyallerini döner.
+    List<String> feedbackWithFakeClock(void Function(FakeAsync async) body) {
+      final events = <String>[];
+      fakeAsync((async) {
+        final base = DateTime(2026, 1, 1);
+        service.nowFn = () => base.add(async.elapsed);
+        final sub = service.holdFeedbackStream.listen(events.add);
+        body(async);
+        async.flushMicrotasks();
+        sub.cancel();
+        async.flushMicrotasks();
+      });
+      return events;
+    }
+
+    test('Android: seri başında bir kez sinyal verir, her basışta değil', () {
+      final f = feedbackWithFakeClock((async) {
+        service.onAndroidVolumeUp();
+        async.elapse(const Duration(milliseconds: 500));
+        service.onAndroidVolumeUp();
+        async.elapse(const Duration(milliseconds: 500));
+        service.onAndroidVolumeUp();
+      });
+      expect(f, ['up_started']);
+    });
+
+    test('iOS: ilk basışta sinyal verir, tetikleyen ikinci basışta vermez', () {
+      final f = feedbackWithFakeClock((async) {
+        service.onIosVolumeUp();
+        async.elapse(const Duration(milliseconds: 500));
+        service.onIosVolumeUp(); // pencere içinde → tetikler
+      });
+      expect(
+        f,
+        ['up_started'],
+        reason: 'iOS penceresi 2 sn; ilk basışın kaydedildiği bilinmeden '
+            'ikincisini zamanlamak mümkün değil.',
+      );
+    });
+
+    test('tetikleme sonrası yeni seri yeniden sinyal verir', () {
+      final f = feedbackWithFakeClock((async) {
+        for (var ms = 0; ms <= 3000; ms += 500) {
+          service.onAndroidVolumeUp();
+          if (ms < 3000) async.elapse(const Duration(milliseconds: 500));
+        }
+        async.elapse(const Duration(milliseconds: 100));
+        service.onAndroidVolumeUp(); // tetikleme sonrası yeni seri
+      });
+      expect(f, ['up_started', 'up_started']);
+    });
+
+    test('ses kapatma serisi kendi sinyalini verir', () {
+      final f = feedbackWithFakeClock((_) => service.onAndroidVolumeDown());
+      expect(f, ['down_started']);
+    });
+  });
 }

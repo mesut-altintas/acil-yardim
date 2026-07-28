@@ -125,11 +125,14 @@ class VolumeButtonHandler: NSObject, FlutterStreamHandler {
 
     // Audio session
     let session = AVAudioSession.sharedInstance()
-    try? session.setCategory(.playback, options: .mixWithOthers)
-    try? session.setActive(true)
+    activateAudioSession()
 
     // Sessiz arka plan sesi başlat
     startSilentAudio()
+
+    // Kesinti sonrası kendini toparlaması için — bu olmadan bir telefon
+    // görüşmesi tetikleyiciyi kalıcı olarak öldürüyor
+    registerAudioRecoveryObservers()
 
     lastVolume = session.outputVolume
 
@@ -155,6 +158,78 @@ class VolumeButtonHandler: NSObject, FlutterStreamHandler {
     return nil
   }
 
+  // Ses oturumunu etkinleştirir. Eskiden `try?` ile çağrılıyordu ve hata
+  // tamamen yutuluyordu — oturum açılamazsa tetikleyici sessizce ölüydü.
+  private func activateAudioSession() {
+    let session = AVAudioSession.sharedInstance()
+    do {
+      try session.setCategory(.playback, options: .mixWithOthers)
+      try session.setActive(true)
+    } catch {
+      NSLog("[VolumeButtonHandler] HATA: ses oturumu etkinleştirilemedi — "
+            + "kilitli ekran tetiklemesi çalışmayacak: \(error)")
+    }
+  }
+
+  // Sessiz ses motoru kilitli ekran algılamasının dayandığı mekanizma.
+  // Telefon görüşmesi, Siri veya ses oturumunu alan başka bir uygulama onu
+  // durduruyor; yeniden başlatan bir şey olmazsa acil tetikleyici kalıcı
+  // olarak devre dışı kalıyor ve kullanıcı bunu hiçbir şekilde anlamıyor.
+  private func registerAudioRecoveryObservers() {
+    let center = NotificationCenter.default
+    center.addObserver(
+      self, selector: #selector(handleAudioInterruption(_:)),
+      name: AVAudioSession.interruptionNotification, object: nil)
+    center.addObserver(
+      self, selector: #selector(handleMediaServicesReset(_:)),
+      name: AVAudioSession.mediaServicesWereResetNotification, object: nil)
+    center.addObserver(
+      self, selector: #selector(handleEngineConfigurationChange(_:)),
+      name: .AVAudioEngineConfigurationChange, object: nil)
+  }
+
+  @objc private func handleAudioInterruption(_ note: Notification) {
+    guard let raw = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
+          let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
+
+    switch type {
+    case .began:
+      NSLog("[VolumeButtonHandler] Ses oturumu kesildi — tetikleyici geçici olarak devre dışı")
+    case .ended:
+      NSLog("[VolumeButtonHandler] Kesinti bitti, sessiz ses yeniden başlatılıyor")
+      restartSilentAudio()
+    @unknown default:
+      break
+    }
+  }
+
+  // Medya servisleri sıfırlandığında tüm ses nesneleri geçersiz olur;
+  // oturum da motor da baştan kurulmalı.
+  @objc private func handleMediaServicesReset(_ note: Notification) {
+    NSLog("[VolumeButtonHandler] Medya servisleri sıfırlandı, ses zinciri yeniden kuruluyor")
+    restartSilentAudio()
+  }
+
+  // Donanım yapılandırması değişince (kulaklık takma/çıkarma vb.) motor durabilir
+  @objc private func handleEngineConfigurationChange(_ note: Notification) {
+    guard eventSink != nil, silentEngine?.isRunning == false else { return }
+    NSLog("[VolumeButtonHandler] Motor yapılandırma değişikliğiyle durmuş, yeniden başlatılıyor")
+    restartSilentAudio()
+  }
+
+  private func restartSilentAudio() {
+    // Dinleme kapatıldıysa yeniden başlatmanın anlamı yok
+    guard eventSink != nil else { return }
+
+    silentPlayer?.stop()
+    silentEngine?.stop()
+    silentPlayer = nil
+    silentEngine = nil
+
+    activateAudioSession()
+    startSilentAudio()
+  }
+
   private func startSilentAudio() {
     let engine = AVAudioEngine()
     let player = AVAudioPlayerNode()
@@ -175,8 +250,10 @@ class VolumeButtonHandler: NSObject, FlutterStreamHandler {
       player.play()
       self.silentEngine = engine
       self.silentPlayer = player
+      NSLog("[VolumeButtonHandler] Sessiz ses çalışıyor — kilitli ekran tetiklemesi aktif")
     } catch {
-      print("[VolumeButtonHandler] Sessiz ses başlatılamadı: \(error)")
+      NSLog("[VolumeButtonHandler] HATA: sessiz ses başlatılamadı — "
+            + "kilitli ekran tetiklemesi çalışmayacak: \(error)")
     }
   }
 
@@ -188,6 +265,7 @@ class VolumeButtonHandler: NSObject, FlutterStreamHandler {
   }
 
   func onCancel(withArguments arguments: Any?) -> FlutterError? {
+    NotificationCenter.default.removeObserver(self)
     volumeObserver?.invalidate()
     volumeObserver = nil
     eventSink = nil

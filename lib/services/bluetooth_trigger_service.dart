@@ -130,6 +130,9 @@ class BluetoothTriggerService {
       _emitTrigger('emergency');
     } else {
       _lastUpPress = now;
+      // Pencere yalnızca 2 sn; ilk basışın kaydedildiğini bilmeden
+      // ikincisini zamanlamak mümkün değil
+      _holdFeedbackController.add('up_started');
     }
   }
 
@@ -144,6 +147,7 @@ class BluetoothTriggerService {
       _emitTrigger('safe');
     } else {
       _lastDownPress = now;
+      _holdFeedbackController.add('down_started');
     }
   }
 
