@@ -182,9 +182,13 @@ olursa "bırakıldı" sayar ve sayacı sıfırlar.
 
 AB Shutter basılı tutmaz, her basış anlık bir tıktır. Bu yüzden:
 
-**Saniyede yaklaşık iki kez, 3-4 saniye boyunca üst üste bas.**
+**Normal temponla, 3-4 kez üst üste bas.**
 
-Yavaş ve aralıklı basmak çalışmaz — bu kasıtlıdır, yanlış alarmı önler.
+Kural şu: ilk basıştan itibaren **toplam 3 saniye** geçmeli ve iki basış
+arası **4 saniyeyi aşmamalı**. Yani ~1-2 saniye arayla 3 basış yeterli;
+acele etmene gerek yok. Tek bir basış ya da uzun aralıklarla basmak
+tetiklemez — bu kasıtlıdır, yanlış alarmı önler.
+
 İlk basışta **hafif bir titreşim** hissedersin; bu "sistem seni duydu"
 demektir, basmaya devam et. Eşik dolduğunda titreşim güçlenir.
 
@@ -230,7 +234,7 @@ Sırayla:
 | Tetikleniyor, mesaj gidiyor, **arama olmuyor** | "Diğer uygulamaların üzerinde göster" izni yok (Android), veya MIUI'de arka plan açılır pencere izni kapalı |
 | Mesaj gitmiyor | `functions/.env` eksik/yanlış, ya da Twilio sandbox 50 mesaj kotası dolmuş |
 | Kişi mesaj almıyor | O kişi sandbox `join` adımını yapmamış |
-| AB Shutter tepki vermiyor | Uzun boştalıktan sonra ilk basış yutulur — tekrar bas; ya da çok yavaş basıyorsun |
+| AB Shutter tepki vermiyor | Uzun boştalıktan sonra ilk basış yutulur — tekrar bas; ya da basışlar arası 4 sn'yi aşıyor (sayaç sıfırlanır) |
 | iOS'ta arama otomatik başlamıyor | Beklenen davranış — iOS platform kısıtı |
 
 ---
