@@ -30,7 +30,11 @@ class BluetoothTriggerService {
 
   // ── Android: basılı tut ──
   static const int _holdMs = 3000;       // tetikleme eşiği
-  static const int _releaseTimeoutMs = 2500; // bu kadar sessizlik = bırakıldı
+  // Bu kadar sessizlik = bırakıldı. Sahada ölçülen gerçek AB Shutter temposu
+  // 2628 ve 3187 ms; eski 2500 ms değeri bunun altında kaldığı için cihazın
+  // asıl tetikleyicisi kıl payı çalışmıyordu. ASLA 3200 ms'nin altına
+  // düşürülmemeli — düşerse AB Shutter basılı tutulurken bırakılmış sanılır.
+  static const int _releaseTimeoutMs = 4000;
 
   // Aynı türden tetiklemeler bu aralıkta yinelenmez (çift alarm koruması)
   static const int _triggerDebounceMs = 5000;
@@ -65,6 +69,14 @@ class BluetoothTriggerService {
   final StreamController<String> _triggerController =
       StreamController<String>.broadcast();
   Stream<String> get triggerStream => _triggerController.stream;
+
+  /// Basılı tutma serisi başladığında haber verir. Kilitli ekranda hiçbir
+  /// görsel geri bildirim yok; kullanıcı sistemin basışını kaydettiğini
+  /// ancak titreşimle anlayabiliyor. Bu sinyal olmadan birkaç basıştan
+  /// sonra "çalışmıyor" sanılıp bırakılıyor.
+  final StreamController<String> _holdFeedbackController =
+      StreamController<String>.broadcast();
+  Stream<String> get holdFeedbackStream => _holdFeedbackController.stream;
 
   Future<void> start() async {
     if (_isListening) return;
@@ -143,7 +155,10 @@ class BluetoothTriggerService {
     _upReleaseTimer = null;
 
     final now = nowFn();
-    _upHoldStart ??= now;
+    if (_upHoldStart == null) {
+      _upHoldStart = now;
+      _holdFeedbackController.add('up_started');
+    }
 
     final held = now.difference(_upHoldStart!).inMilliseconds;
     if (held >= _holdMs) {
@@ -166,7 +181,10 @@ class BluetoothTriggerService {
     _downReleaseTimer = null;
 
     final now = nowFn();
-    _downHoldStart ??= now;
+    if (_downHoldStart == null) {
+      _downHoldStart = now;
+      _holdFeedbackController.add('down_started');
+    }
 
     final held = now.difference(_downHoldStart!).inMilliseconds;
     if (held >= _holdMs) {

@@ -41,6 +41,7 @@ class _HomeScreenState extends State<HomeScreen>
   StreamSubscription? _settingsSubscription;
   StreamSubscription? _triggerStatusSubscription;
   StreamSubscription? _btTriggerSubscription;
+  StreamSubscription? _holdFeedbackSubscription;
   StreamSubscription? _watchTriggerSubscription;
 
   // ACİL basılı tut
@@ -376,6 +377,14 @@ class _HomeScreenState extends State<HomeScreen>
     FirebaseMessaging.onMessageOpenedApp.listen((RemoteMessage message) {
       if (!mounted) return;
       _logAndShowNotification(message);
+    });
+
+    // Basılı tutma serisi başladığında hafif titreşim ver. Kilitli ekranda
+    // başka geri bildirim yok; bu olmadan kullanıcı birkaç basıştan sonra
+    // "çalışmıyor" sanıp bırakıyor ve eşik hiç dolmuyor.
+    _holdFeedbackSubscription = _btService.holdFeedbackStream.listen((_) {
+      if (!mounted) return;
+      HapticFeedback.selectionClick();
     });
 
     // AB Shutter hold tetiklemelerini dinle
@@ -1262,6 +1271,7 @@ class _HomeScreenState extends State<HomeScreen>
     _settingsSubscription?.cancel();
     _triggerStatusSubscription?.cancel();
     _btTriggerSubscription?.cancel();
+    _holdFeedbackSubscription?.cancel();
     _watchTriggerSubscription?.cancel();
     _pulseController.dispose();
     _emergencyHoldController.dispose();

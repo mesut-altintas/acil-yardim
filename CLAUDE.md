@@ -113,7 +113,9 @@ Check these files when working on the relevant area:
 - Android Accessibility Service must be **re-enabled after every APK reinstall** (Android security)
 - iOS locked-screen detection requires AVAudioEngine to be running (started on `onListen`) — **do not remove the silent audio trick**
 - Background location on Android requires `Always Allow` permission (prompted on first launch)
-- `BluetoothTriggerService._releaseTimeoutMs = 2500` bridges AB Shutter's ~2.2 s natural burst gap — **do not lower this value**
+- `BluetoothTriggerService._releaseTimeoutMs = 4000` bridges AB Shutter's natural burst gap — **do not lower below 3200 ms**. Field measurement (2026-07-28, Xiaomi 11T Pro) showed real gaps of **2628 and 3187 ms**, notably slower than the ~2.2 s previously assumed; the old 2500 ms value made the primary hardware trigger fail. Regression tests in `test/services/bluetooth_trigger_service_test.dart` replay these exact timings
+- AB Shutter sends discrete clicks, never a sustained press (`held=0ms` in `onKeyEvent`) — the accumulate path is its **only** route; the native hold-duration measurement only serves the physical volume button
+- After long idle the AB Shutter drops its BLE link itself (`Remote User Terminated`); the first press only wakes it and produces **no** key event — measured wake latency 1.4–2.6 s
 - Android 14+: use `LocalBroadcastManager` for VolumeService→MainActivity IPC (`RECEIVER_NOT_EXPORTED` restriction)
 - Calls on Android use `ACTION_CALL` via `com.acilyardim/call` MethodChannel; iOS falls back to `tel:` URI (no auto-dial on iOS)
 

@@ -102,7 +102,7 @@ void main() {
     });
   });
 
-  group('Android — basılı tutma (eşik: 3000 ms, bırakma: 2500 ms)', () {
+  group('Android — basılı tutma (eşik: 3000 ms, bırakma: 4000 ms)', () {
     test('3000 ms boyunca süren event akışı → emergency', () {
       final t = runWithFakeClock((async) {
         for (var ms = 0; ms <= 3000; ms += 500) {
@@ -136,8 +136,8 @@ void main() {
     test('bırakma zaman aşımı sonrası hold sıfırdan başlar', () {
       final t = runWithFakeClock((async) {
         service.onAndroidVolumeUp();
-        // 2500 ms sessizlik → bırakıldı sayılır, sayaç sıfırlanır
-        async.elapse(const Duration(milliseconds: 2600));
+        // 4000 ms sessizlik → bırakıldı sayılır, sayaç sıfırlanır
+        async.elapse(const Duration(milliseconds: 4100));
         service.onAndroidVolumeUp();
         async.elapse(const Duration(milliseconds: 2000));
         service.onAndroidVolumeUp(); // toplam 2000 ms, eşiğin altında
@@ -146,13 +146,15 @@ void main() {
     });
 
     // ── REGRESYON KORUMASI ──
-    // CLAUDE.md: "_releaseTimeoutMs = 2500 bridges AB Shutter's ~2.2 s
-    // natural burst gap — do not lower this value."
+    // AB Shutter 3 sürekli event üretmez, doğal boşluklar bırakır. Bırakma
+    // zaman aşımı bu boşluktan kısa olursa cihaz basılı tutulurken
+    // "bırakıldı" sanılır ve alarm HİÇ tetiklenmez.
     //
-    // AB Shutter 3 sürekli event üretmez; ~2.2 saniyelik doğal boşluklar
-    // bırakır. Bırakma zaman aşımı bu boşluktan kısa olursa cihaz basılı
-    // tutulurken "bırakıldı" sanılır ve alarm HİÇ tetiklenmez.
-    // Bu test 2500'ü 2200'ün altına düşüren her değişiklikte kırılır.
+    // 2026-07-28 saha ölçümü: gerçek cihazın ardışık basışları arasında
+    // 2628 ve 3187 ms görüldü — dokümandaki ~2.2 sn varsayımından belirgin
+    // biçimde yavaş. Eski 2500 ms değeri bu yüzden yetmiyordu.
+    // Aşağıdaki iki test, eşiği 3200 ms'nin altına düşüren her değişiklikte
+    // kırılır.
     test('AB Shutter ~2.2 sn burst boşluğu hold sayacını sıfırlamaz', () {
       final t = runWithFakeClock((async) {
         service.onAndroidVolumeUp(); // t=0
@@ -167,6 +169,23 @@ void main() {
         reason: 'Bırakma zaman aşımı AB Shutter burst boşluğunun (~2.2 sn) '
             'altına düşürülmüş olabilir — cihaz basılı tutulurken bırakılmış '
             'sanılıyor ve alarm hiç tetiklenmiyor.',
+      );
+    });
+
+    test('sahada ölçülen gerçek AB Shutter temposu tetikler', () {
+      final t = runWithFakeClock((async) {
+        service.onAndroidVolumeUp(); // t=0
+        async.elapse(const Duration(milliseconds: 2628));
+        service.onAndroidVolumeUp(); // t=2628, eşik altı
+        async.elapse(const Duration(milliseconds: 3187));
+        service.onAndroidVolumeUp(); // t=5815 → eşik aşıldı
+      });
+      expect(
+        t,
+        ['emergency'],
+        reason: '2628 ve 3187 ms, 2026-07-28 tarihli logcat kaydından alınan '
+            'gerçek basış aralıkları. Bu test kırılıyorsa bırakma zaman aşımı '
+            'gerçek cihaz temposunun altına düşürülmüştür.',
       );
     });
 
