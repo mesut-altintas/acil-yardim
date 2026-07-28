@@ -4,6 +4,7 @@ import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:geolocator/geolocator.dart';
+import 'package:permission_handler/permission_handler.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../models/trigger_log.dart';
 import '../services/bluetooth_trigger_service.dart';
@@ -19,7 +20,8 @@ class HomeScreen extends StatefulWidget {
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
-class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
+class _HomeScreenState extends State<HomeScreen>
+    with TickerProviderStateMixin, WidgetsBindingObserver {
   final BluetoothTriggerService _btService = BluetoothTriggerService();
   final EmergencyService _emergencyService = EmergencyService();
   final FirestoreService _firestoreService = FirestoreService();
@@ -56,11 +58,12 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _initAnimations();
     _initSubscriptions();
     _watchService.init();
     _checkAccessibility();
-    _requestBackgroundLocation();
+    _requestStartupPermissions();
     _registerFcmToken();
     _handleInitialNotification();
   }
@@ -206,6 +209,42 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
     });
   }
 
+  // İzinleri sırayla iste — eşzamanlı istek Android'de
+  // "a request for permissions is already running" hatasına yol açıyor
+  Future<void> _requestStartupPermissions() async {
+    await _requestBackgroundLocation();
+    await _requestCallPermission();
+    await _requestOverlayPermission();
+  }
+
+  // Otomatik aramanın ekran kilitliyken çalışması bu izne bağlı.
+  // İzin yoksa sistem ACTION_CALL'u sessizce iptal ediyor
+  // ("Abort background activity starts") — uygulama tarafında hata
+  // görünmediği için sorun fark edilmiyordu.
+  Future<void> _requestOverlayPermission() async {
+    if (!Platform.isAndroid) return;
+    try {
+      if (await Permission.systemAlertWindow.isGranted) return;
+      final status = await Permission.systemAlertWindow.request();
+      print('[HomeScreen] Üstte gösterme izni: $status');
+    } catch (e) {
+      print('[HomeScreen] Üstte gösterme izin hatası: $e');
+    }
+  }
+
+  // Otomatik arama (ACTION_CALL) CALL_PHONE izni ister; manifestte
+  // tanımlı olması yetmez. İzin acil durum anında değil, açılışta alınmalı.
+  Future<void> _requestCallPermission() async {
+    if (!Platform.isAndroid) return;
+    try {
+      if (await Permission.phone.isGranted) return;
+      final status = await Permission.phone.request();
+      print('[HomeScreen] CALL_PHONE izni: $status');
+    } catch (e) {
+      print('[HomeScreen] CALL_PHONE izin hatası: $e');
+    }
+  }
+
   Future<void> _requestBackgroundLocation() async {
     try {
       // Önce ön plan iznini al
@@ -220,6 +259,13 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
         await Geolocator.requestPermission();
       }
     } catch (_) {}
+  }
+
+  // Kullanıcı sistem ayarlarından erişilebilirliği açıp geri döndüğünde
+  // durumu tazele — yoksa uyarı, uygulama yeniden başlatılana dek yanlış kalır
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) _checkAccessibility();
   }
 
   Future<void> _checkAccessibility() async {
@@ -1212,6 +1258,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _settingsSubscription?.cancel();
     _triggerStatusSubscription?.cancel();
     _btTriggerSubscription?.cancel();
