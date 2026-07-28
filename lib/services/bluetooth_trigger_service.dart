@@ -32,6 +32,9 @@ class BluetoothTriggerService {
   static const int _holdMs = 3000;       // tetikleme eşiği
   static const int _releaseTimeoutMs = 2500; // bu kadar sessizlik = bırakıldı
 
+  // Aynı türden tetiklemeler bu aralıkta yinelenmez (çift alarm koruması)
+  static const int _triggerDebounceMs = 5000;
+
   /// Zaman kaynağı — testlerde sahte saatle değiştirilebilsin diye alan.
   /// Üretimde her zaman DateTime.now().
   @visibleForTesting
@@ -40,6 +43,9 @@ class BluetoothTriggerService {
   // iOS çift basış durumu
   DateTime? _lastUpPress;
   DateTime? _lastDownPress;
+
+  // Tür bazında son tetikleme anı — çift alarm bastırması için
+  final Map<String, DateTime> _lastTriggerAt = {};
 
   // Android hold durumu
   DateTime? _upHoldStart;
@@ -73,13 +79,17 @@ class BluetoothTriggerService {
         }
       });
     } else {
-      // Android: ContentObserver hold tespiti
+      // Android: ContentObserver hold tespiti + native gerçek hold ölçümü
       _volumeSubscription =
           _volumeChannel.receiveBroadcastStream().listen((event) {
         if (event == 'volume_up') {
           onAndroidVolumeUp();
         } else if (event == 'volume_down') {
           onAndroidVolumeDown();
+        } else if (event == 'volume_up_hold') {
+          onAndroidHoldComplete(isUp: true);
+        } else if (event == 'volume_down_hold') {
+          onAndroidHoldComplete(isUp: false);
         }
       });
     }
@@ -105,7 +115,7 @@ class BluetoothTriggerService {
     if (_lastUpPress != null &&
         now.difference(_lastUpPress!).inMilliseconds <= _doublePressWindowMs) {
       _lastUpPress = null;
-      _triggerController.add('emergency');
+      _emitTrigger('emergency');
     } else {
       _lastUpPress = now;
     }
@@ -119,7 +129,7 @@ class BluetoothTriggerService {
     if (_lastDownPress != null &&
         now.difference(_lastDownPress!).inMilliseconds <= _doublePressWindowMs) {
       _lastDownPress = null;
-      _triggerController.add('safe');
+      _emitTrigger('safe');
     } else {
       _lastDownPress = now;
     }
@@ -138,7 +148,7 @@ class BluetoothTriggerService {
     final held = now.difference(_upHoldStart!).inMilliseconds;
     if (held >= _holdMs) {
       _resetAndroidUpHold();
-      _triggerController.add('emergency');
+      _emitTrigger('emergency');
       return;
     }
 
@@ -161,13 +171,44 @@ class BluetoothTriggerService {
     final held = now.difference(_downHoldStart!).inMilliseconds;
     if (held >= _holdMs) {
       _resetAndroidDownHold();
-      _triggerController.add('safe');
+      _emitTrigger('safe');
       return;
     }
 
     _downReleaseTimer = Timer(Duration(milliseconds: _releaseTimeoutMs), () {
       _downHoldStart = null;
     });
+  }
+
+  /// Native taraf `KeyEvent` üzerinden gerçek basılı tutma süresini ölçtü
+  /// ve eşiği doldurdu. Ses seviyesi değişimine dayanan sayaçtan bağımsız
+  /// çalışır — ses sonuna gelmişse veya sistem tekrar olayı üretmiyorsa
+  /// tetiklemenin gerçekleşmesini sağlayan yol budur.
+  @visibleForTesting
+  void onAndroidHoldComplete({required bool isUp}) {
+    _connectionController.add(true);
+    if (isUp) {
+      _resetAndroidUpHold();
+      _emitTrigger('emergency');
+    } else {
+      _resetAndroidDownHold();
+      _emitTrigger('safe');
+    }
+  }
+
+  /// Aynı basıştan hem native hold ölçümü hem birikimli sayaç tetikleyebilir.
+  /// Çift alarm = çift WhatsApp + çift arama demek, o yüzden aynı türden
+  /// tetiklemeler kısa aralıkta bastırılıyor. Farklı türler (emergency/safe)
+  /// birbirini etkilemez.
+  void _emitTrigger(String kind) {
+    final now = nowFn();
+    final last = _lastTriggerAt[kind];
+    if (last != null &&
+        now.difference(last).inMilliseconds < _triggerDebounceMs) {
+      return;
+    }
+    _lastTriggerAt[kind] = now;
+    _triggerController.add(kind);
   }
 
   void _resetAndroidUpHold() {
@@ -191,6 +232,7 @@ class BluetoothTriggerService {
     _resetAndroidDownHold();
     _lastUpPress = null;
     _lastDownPress = null;
+    _lastTriggerAt.clear();
     nowFn = DateTime.now;
   }
 

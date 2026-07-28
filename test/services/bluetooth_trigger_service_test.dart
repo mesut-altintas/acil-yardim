@@ -194,4 +194,112 @@ void main() {
       expect(t, ['emergency', 'safe']);
     });
   });
+
+  group('Saha kaydı — Xiaomi 11T Pro, kilitli ekran', () {
+    // 2026-07-28 16:08:43.479 → 16:08:52.913 arasında logcat'ten alınan
+    // gerçek olay zamanlarının base'e göre ms cinsinden farkları.
+    // Kullanıcı ses açma tuşunu kilitli ekranda ~9,4 sn basılı tuttu;
+    // olayların tamamı EventSink.success ile Dart'a ulaştı ama alarm
+    // tetiklenmedi. Bu test o diziyi birebir tekrar oynatır.
+    const gercekOlaylarMs = <int>[
+      0, 319, 902, 1094, 1504, 1549, 1820, 2342, 2542, 2743,
+      2926, 2945, 3206, 3251, 4845, 5067, 5089, 7038, 7087,
+      7139, 7189, 7242, 9434,
+    ];
+
+    test('gerçek olay dizisi emergency tetiklemeli', () {
+      final t = runWithFakeClock((async) {
+        var oncekiMs = 0;
+        for (final ms in gercekOlaylarMs) {
+          if (ms > oncekiMs) {
+            async.elapse(Duration(milliseconds: ms - oncekiMs));
+            oncekiMs = ms;
+          }
+          service.onAndroidVolumeUp();
+        }
+      });
+      expect(
+        t,
+        contains('emergency'),
+        reason:
+            'Olaylar arası en büyük boşluk 600 ms (< 2500 ms release timeout) '
+            've toplam süre 9,4 sn (> 3000 ms hold eşiği). Tetiklenmiyorsa '
+            'hata Dart eşik mantığındadır.',
+      );
+    });
+
+    // 16:39:43.133 → 16:39:56.708 arası ikinci saha kaydı. Ses seviyesi
+    // ortaya sabitlendiği için basış başına tek olay üretildi; aralar
+    // 2701/8043/2831 ms, yani hepsi release timeout'un üstünde.
+    const seyrekOlaylarMs = <int>[0, 2701, 10744, 13575];
+
+    test('seyrek olaylar birikimli sayaçla tetiklenemez', () {
+      final t = runWithFakeClock((async) {
+        var oncekiMs = 0;
+        for (final ms in seyrekOlaylarMs) {
+          if (ms > oncekiMs) {
+            async.elapse(Duration(milliseconds: ms - oncekiMs));
+            oncekiMs = ms;
+          }
+          service.onAndroidVolumeUp();
+        }
+      });
+      expect(
+        t,
+        isEmpty,
+        reason:
+            'Her boşluk 2500 ms bırakma eşiğini aştığı için sayaç sürekli '
+            'sıfırlanır. Ses seviyesine dayanan yolun yapısal sınırı budur.',
+      );
+    });
+  });
+
+  group('Native gerçek hold ölçümü', () {
+    test('ses açma holdü → emergency', () {
+      final t = runWithFakeClock((_) => service.onAndroidHoldComplete(isUp: true));
+      expect(t, ['emergency']);
+    });
+
+    test('ses kapatma holdü → safe', () {
+      final t = runWithFakeClock((_) => service.onAndroidHoldComplete(isUp: false));
+      expect(t, ['safe']);
+    });
+
+    test('seyrek olaylara rağmen native hold tetikler', () {
+      final t = runWithFakeClock((async) {
+        // Ses seviyesi doymuş, birikimli sayaç ilerlemiyor
+        service.onAndroidVolumeUp();
+        async.elapse(const Duration(milliseconds: 3000));
+        service.onAndroidVolumeUp();
+        // Native taraf gerçek basılı tutmayı ölçüp bildiriyor
+        service.onAndroidHoldComplete(isUp: true);
+      });
+      expect(t, ['emergency']);
+    });
+
+    test('native hold + birikimli sayaç aynı basışta çift alarm vermez', () {
+      final t = runWithFakeClock((async) {
+        for (var ms = 0; ms <= 3000; ms += 500) {
+          service.onAndroidVolumeUp();
+          if (ms < 3000) async.elapse(const Duration(milliseconds: 500));
+        }
+        // Birikimli sayaç tetikledi; native ölçüm de aynı basış için gelirse
+        service.onAndroidHoldComplete(isUp: true);
+      });
+      expect(
+        t,
+        ['emergency'],
+        reason: 'Çift alarm çift WhatsApp ve çift arama demek — bastırılmalı.',
+      );
+    });
+
+    test('bastırma penceresi geçince yeni alarm verilebilir', () {
+      final t = runWithFakeClock((async) {
+        service.onAndroidHoldComplete(isUp: true);
+        async.elapse(const Duration(milliseconds: 5000));
+        service.onAndroidHoldComplete(isUp: true);
+      });
+      expect(t, ['emergency', 'emergency']);
+    });
+  });
 }
