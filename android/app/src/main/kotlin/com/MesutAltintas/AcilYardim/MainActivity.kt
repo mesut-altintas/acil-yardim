@@ -49,11 +49,28 @@ class MainActivity : FlutterActivity() {
                         return@setMethodCallHandler
                     }
                     try {
+                        // Android 10+ arka plandan Activity başlatmayı engelliyor ve
+                        // startActivity bu durumda istisna atmıyor — sistem çağrıyı
+                        // sessizce iptal ediyor ("Abort background activity starts").
+                        // Bu yüzden log tek başına aramanın başladığını kanıtlamıyor;
+                        // muafiyetin olup olmadığını burada açıkça belirtiyoruz.
+                        val canStartFromBackground = Settings.canDrawOverlays(this)
+                        if (!canStartFromBackground) {
+                            Log.w(
+                                "AcilYardim",
+                                "Üstte gösterme izni yok — ekran kilitliyken arama " +
+                                    "sistem tarafından engellenebilir: $phone"
+                            )
+                        }
+
                         val intent = Intent(Intent.ACTION_CALL, android.net.Uri.parse("tel:$phone"))
                         intent.flags = Intent.FLAG_ACTIVITY_NEW_TASK
                         startActivity(intent)
-                        Log.d("AcilYardim", "Otomatik arama başlatıldı: $phone")
-                        result.success(true)
+                        Log.d(
+                            "AcilYardim",
+                            "Arama niyeti gönderildi: $phone (arka plan izni=$canStartFromBackground)"
+                        )
+                        result.success(canStartFromBackground)
                     } catch (e: Exception) {
                         Log.e("AcilYardim", "Arama hatası: $e")
                         result.error("CALL_ERROR", e.message, null)

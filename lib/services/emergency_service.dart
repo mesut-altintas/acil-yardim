@@ -7,6 +7,7 @@ import 'package:cloud_functions/cloud_functions.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/services.dart';
 import 'package:geolocator/geolocator.dart';
+import 'package:permission_handler/permission_handler.dart';
 import 'package:url_launcher/url_launcher.dart';
 import '../models/emergency_contact.dart';
 import 'firestore_service.dart';
@@ -216,6 +217,31 @@ class EmergencyService {
   }
 
   // ─────────────────────────────────────────────
+  // CALL_PHONE izni — manifeste yazmak yetmiyor, Android 6+
+  // tehlikeli izinleri çalışma zamanında sormayı zorunlu kılıyor.
+  // Normalde izin açılışta HomeScreen'de alınır; burası eski
+  // kurulumlar ve izin sonradan geri çekilirse diye son savunma.
+  // ─────────────────────────────────────────────
+  Future<bool> _ensureCallPermission() async {
+    try {
+      if (await Permission.phone.isGranted) return true;
+      final status = await Permission.phone.request();
+      print('[EmergencyService] CALL_PHONE izni istendi: $status');
+      return status.isGranted;
+    } catch (e) {
+      print('[EmergencyService] CALL_PHONE izin hatası: $e');
+      return false;
+    }
+  }
+
+  // tel: URI'si aramayı başlatmaz, yalnızca çeviriciyi numara dolu
+  // halde açar — kullanıcının arama tuşuna basması gerekir
+  Future<void> _openDialer(String phone) async {
+    final telUri = Uri.parse('tel:$phone');
+    if (await canLaunchUrl(telUri)) await launchUrl(telUri);
+  }
+
+  // ─────────────────────────────────────────────
   // Kişileri cihazdan ara (kendi telefonunla)
   // ─────────────────────────────────────────────
   Future<void> _callContactsFromDevice(String userId) async {
@@ -225,21 +251,32 @@ class EmergencyService {
         (c) => c.channels.any((ch) => ch.name == 'call'),
       ).toList();
 
+      // ACTION_CALL, CALL_PHONE izni olmadan SecurityException atar ve
+      // sessizce dialer'a düşerdik — aramayı denemeden önce izni doğrula
+      final canAutoCall = Platform.isAndroid && await _ensureCallPermission();
+
       for (final contact in callContacts) {
         print('[EmergencyService] Arama başlatılıyor: ${contact.name} (${contact.phone})');
-        if (Platform.isAndroid) {
-          // Android: ACTION_CALL ile direkt arama (onay gerektirmez)
+        if (canAutoCall) {
+          // Android: ACTION_CALL ile direkt arama
           try {
-            await _callChannel.invokeMethod('dial', {'phone': contact.phone});
+            // Native taraf, sistemin aramayı arka planda engelleyip
+            // engellemeyeceğini döner — engel sessiz olduğu için tek uyarı bu
+            final started = await _callChannel
+                .invokeMethod<bool>('dial', {'phone': contact.phone});
+            if (started == false) {
+              print(
+                  '[EmergencyService] UYARI: arama engellenmiş olabilir '
+                  '(üstte gösterme izni yok): ${contact.name}');
+            }
           } catch (e) {
-            // Yetki yoksa dialer'a düş
-            final telUri = Uri.parse('tel:${contact.phone}');
-            if (await canLaunchUrl(telUri)) await launchUrl(telUri);
+            print('[EmergencyService] ACTION_CALL hatası, dialer açılıyor: $e');
+            await _openDialer(contact.phone);
           }
         } else {
-          // iOS: dialer aç (otomatik arama iOS'ta mümkün değil)
-          final telUri = Uri.parse('tel:${contact.phone}');
-          if (await canLaunchUrl(telUri)) await launchUrl(telUri);
+          // iOS'ta otomatik arama mümkün değil; Android'de izin yoksa
+          // yapılabilecek en iyisi numarayı çeviricide açmak
+          await _openDialer(contact.phone);
         }
         if (callContacts.indexOf(contact) < callContacts.length - 1) {
           await Future.delayed(const Duration(seconds: 15));
